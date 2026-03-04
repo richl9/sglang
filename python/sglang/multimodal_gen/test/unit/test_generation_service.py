@@ -21,6 +21,28 @@ def test_forward_sync_passthrough():
     assert response == {"ok": True}
 
 
+def test_sync_lifecycle_wrappers():
+    called = {"initialize": None, "closed": False}
+
+    class FakeSyncClient:
+        def initialize(self, server_args):
+            called["initialize"] = server_args
+
+        def ping(self):
+            return True
+
+        def close(self):
+            called["closed"] = True
+
+    service = GenerationService(sync_client=FakeSyncClient(), async_client=object())
+    server_args = object()
+    service.initialize_sync(server_args)
+    assert called["initialize"] is server_args
+    assert service.ping_sync() is True
+    service.close_sync()
+    assert called["closed"] is True
+
+
 def test_forward_async_passthrough():
     called = {}
 

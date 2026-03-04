@@ -25,13 +25,12 @@ from sglang.multimodal_gen.runtime.entrypoints.utils import (
     ShutdownReq,
     UnmergeLoraWeightsReq,
     format_lora_message,
-    prepare_request,
     save_outputs,
 )
 from sglang.multimodal_gen.runtime.launch_server import launch_server
+from sglang.multimodal_gen.runtime.library_api import GenerationService
 from sglang.multimodal_gen.runtime.pipelines_core import Req
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch
-from sglang.multimodal_gen.runtime.scheduler_client import sync_scheduler_client
 from sglang.multimodal_gen.runtime.server_args import PortArgs, ServerArgs
 from sglang.multimodal_gen.runtime.utils.logging_utils import (
     GREEN,
@@ -74,6 +73,7 @@ class DiffGenerator:
         """
         self.server_args = server_args
         self.port_args = PortArgs.from_server_args(server_args)
+        self.generation_service = GenerationService()
 
         # The executor is now a client to the Scheduler service
         self.local_scheduler_process: list[mp.Process] | None = None
@@ -123,7 +123,7 @@ class DiffGenerator:
             instance.local_scheduler_process = instance._start_local_server_if_needed()
         else:
             # In remote mode, we just need to connect and check.
-            sync_scheduler_client.initialize(server_args)
+            instance.generation_service.initialize_sync(server_args)
             instance._check_remote_scheduler()
 
         # In both modes, this DiffGenerator instance is responsible for the client's lifecycle.
@@ -135,7 +135,7 @@ class DiffGenerator:
     ) -> list[mp.Process]:
         """Check if a local server is running; if not, start it and return the process handles."""
         # First, we need a client to test the server. Initialize it temporarily.
-        sync_scheduler_client.initialize(self.server_args)
+        self.generation_service.initialize_sync(self.server_args)
 
         processes = launch_server(self.server_args, launch_http_server=False)
 
@@ -143,7 +143,7 @@ class DiffGenerator:
 
     def _check_remote_scheduler(self):
         """Check if the remote scheduler is accessible."""
-        if not sync_scheduler_client.ping():
+        if not self.generation_service.ping_sync():
             raise ConnectionError(
                 f"Could not connect to remote scheduler at "
                 f"{self.server_args.scheduler_endpoint} with `local mode` as False. "
@@ -174,9 +174,8 @@ class DiffGenerator:
         requests: list[Req] = []
         for p in prompts:
             sampling_params.prompt = p
-            req = prepare_request(
-                server_args=self.server_args,
-                sampling_params=sampling_params,
+            req = self.generation_service.build_request(
+                self.server_args, sampling_params
             )
             requests.append(req)
 
@@ -334,17 +333,13 @@ class DiffGenerator:
         """
         Sends a request to the scheduler and waits for a response.
         """
-        return sync_scheduler_client.forward(batch)
+        return self.generation_service.forward_sync(batch)
 
     # LoRA
     def _send_lora_request(self, req: Any, success_msg: str, failure_msg: str):
-        response = sync_scheduler_client.forward(req)
-        if response.error is None:
-            logger.info(success_msg)
-            return response
-        else:
-            error_msg = response.error
-            raise RuntimeError(f"{failure_msg}: {error_msg}")
+        response = self.generation_service.control_sync(req, failure_msg)
+        logger.info(success_msg)
+        return response
 
     def set_lora(
         self,
@@ -480,7 +475,7 @@ class DiffGenerator:
         # sends the shutdown command to the server
         if self.local_scheduler_process and self.owns_scheduler_client:
             try:
-                sync_scheduler_client.forward(ShutdownReq())
+                self.generation_service.forward_sync(ShutdownReq())
             except Exception:
                 pass
 
@@ -495,7 +490,7 @@ class DiffGenerator:
             self.local_scheduler_process = None
 
         if self.owns_scheduler_client:
-            sync_scheduler_client.close()
+            self.generation_service.close_sync()
             self.owns_scheduler_client = False
 
     def __enter__(self):
