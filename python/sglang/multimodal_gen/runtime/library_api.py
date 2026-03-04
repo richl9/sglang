@@ -48,6 +48,18 @@ class GenerationService:
         """Forward payload to the scheduler via the sync transport."""
         return self._sync_client.forward(payload)
 
+    def initialize_sync(self, server_args: Any) -> None:
+        """Initialize the sync scheduler client."""
+        self._sync_client.initialize(server_args)
+
+    def ping_sync(self) -> bool:
+        """Check scheduler liveness via sync transport."""
+        return self._sync_client.ping()
+
+    def close_sync(self) -> None:
+        """Close sync scheduler client resources."""
+        self._sync_client.close()
+
     async def forward_async(self, payload: Any) -> Any:
         """Forward payload to the scheduler via the async transport."""
         return await self._async_client.forward(payload)
